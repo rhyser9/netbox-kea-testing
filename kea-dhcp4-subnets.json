@@ -11,7 +11,7 @@
         "pool": "192.168.3.50 - 192.168.3.99"
       }
     ],
-    "reservations": [],
+    "reservations": <?include "/etc/kea/reservations/192.168.3.0_24.json"?>,
     "option-data": [
       {
         "name": "routers",
@@ -32,24 +32,7 @@
     "subnet": "192.168.100.0/24",
     "valid-lifetime": 86400,
     "pools": [],
-    "reservations": [
-      {
-        "hw-address": "aa:bb:cc:dd:ee:ff",
-        "ip-address": "192.168.100.124",
-        "hostname": "testhost124"
-      },
-      {
-        "hw-address": "aa:bb:cc:dd:ee:33",
-        "ip-address": "192.168.100.125",
-        "hostname": "testhost125",
-        "option-data": [
-          {
-            "name": "boot-file-name",
-            "data": "override.txt"
-          }
-        ]
-      }
-    ],
+    "reservations": <?include "/etc/kea/reservations/192.168.100.0_24.json"?>,
     "next-server": "9.9.9.9",
     "option-data": [
       {
