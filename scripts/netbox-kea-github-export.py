@@ -12,7 +12,7 @@ Prefix custom fields used:
     dhcp_next_server  (Text)        DHCP Option 66 (tftp-server-name) + next-server if IPv4
     dhcp_filename     (Text)        DHCP Option 67 (boot-file-name)
 
-IP Address custom fields used:
+IP Address custom fields used (only IPs with status="reserved" become reservations):
     dhcp_mac_address  (Text)        Fallback MAC if IP is not bound to an interface
     dhcp_next_server  (Text)        Per-reservation Option 66 (tftp-server-name) + next-server if IPv4
     dhcp_filename     (Text)        Per-reservation Option 67 (boot-file-name)
@@ -143,7 +143,7 @@ def apply_pxe_options(target: dict[str, Any], cf: dict[str, Any], option_data: l
 class ExportKeaToGitHub(Script):
     class Meta:
         name = "Export Kea DHCPv4 Config to GitHub"
-        description = "Renders dhcp_enabled IPv4 prefixes, pools, and reservations to Kea JSON and commits to GitHub."
+        description = "Renders dhcp_enabled IPv4 prefixes, pools, and reserved IP reservations to Kea JSON and commits to GitHub."
         commit_default = True
 
     github_repo = StringVar(
@@ -235,7 +235,7 @@ class ExportKeaToGitHub(Script):
 
         ip_qs = IPAddress.objects.filter(
             address__family=4,
-            status__in=["active", "dhcp", "reserved"],
+            status="reserved",
         ).prefetch_related("assigned_object")
 
         for ip_obj in ip_qs:
