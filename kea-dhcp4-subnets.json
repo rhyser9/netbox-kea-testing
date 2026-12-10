@@ -3,7 +3,11 @@
     "id": 1,
     "subnet": "192.168.3.0/24",
     "valid-lifetime": 86400,
-    "pools": [],
+    "pools": [
+      {
+        "pool": "192.168.3.100 - 192.168.3.200"
+      }
+    ],
     "reservations": [],
     "option-data": [
       {
