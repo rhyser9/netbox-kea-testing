@@ -3,8 +3,22 @@
 Designed to be stored in a Git-backed NetBox Data Source and triggered by a
 NetBox Event Rule on IPAM (Prefix, IPRange, IPAddress) or Interface changes.
 
-All settings can be configured via `rqworker` environment variables (recommended
-for production tokens) or overridden in the NetBox UI / Event Rule Action Data.
+Prefix custom fields used:
+    dhcp_enabled      (Boolean) Only prefixes with dhcp_enabled=True are exported
+    dhcp_dns_servers  (Text)    DHCP Option 6 (domain-name-servers)
+    dhcp_domain_name  (Text)    DHCP Option 15 (domain-name)
+    dhcp_lease_time   (Integer) Kea valid-lifetime in seconds
+    dhcp_next_server  (Text)    DHCP Option 66 (tftp-server-name) + next-server if IPv4
+    dhcp_filename     (Text)    DHCP Option 67 (boot-file-name)
+
+IP Address custom fields used:
+    dhcp_mac_address  (Text)    Fallback MAC if IP is not bound to an interface
+    dhcp_next_server  (Text)    Per-reservation Option 66 (tftp-server-name) + next-server if IPv4
+    dhcp_filename     (Text)    Per-reservation Option 67 (boot-file-name)
+
+All script settings can be configured via `rqworker` environment variables
+(recommended for production tokens) or overridden in the NetBox UI / Event Rule
+Action Data.
 
 Environment variables (all have matching UI fields):
     GITHUB_REPO         "owner/repo" (e.g. "acme-net/kea-dhcp-configs")
@@ -52,9 +66,19 @@ def normalize_mac(mac: Any) -> str | None:
     return ":".join(parts)
 
 
+def is_valid_ipv4(value: str) -> bool:
+    try:
+        ipaddress.IPv4Address(value)
+        return True
+    except ipaddress.AddressValueError:
+        return False
+
+
 def get_ip_mac(ip_obj: IPAddress) -> str | None:
     cf = ip_obj.custom_field_data or {}
-    cf_mac = normalize_mac(cf.get("mac_address") or cf.get("dhcp_mac"))
+    cf_mac = normalize_mac(
+        cf.get("dhcp_mac_address") or cf.get("mac_address") or cf.get("dhcp_mac")
+    )
     if cf_mac:
         return cf_mac
 
@@ -84,10 +108,23 @@ def get_ip_hostname(ip_obj: IPAddress) -> str | None:
     return None
 
 
+def apply_pxe_options(target: dict[str, Any], cf: dict[str, Any], option_data: list[dict[str, Any]]) -> None:
+    """Attach Option 66 (tftp-server-name) and Option 67 (boot-file-name) if set."""
+    next_server = str(cf.get("dhcp_next_server") or "").strip()
+    if next_server:
+        option_data.append({"name": "tftp-server-name", "data": next_server})
+        if is_valid_ipv4(next_server):
+            target["next-server"] = next_server
+
+    filename = str(cf.get("dhcp_filename") or "").strip()
+    if filename:
+        option_data.append({"name": "boot-file-name", "data": filename})
+
+
 class ExportKeaToGitHub(Script):
     class Meta:
         name = "Export Kea DHCPv4 Config to GitHub"
-        description = "Renders active IPv4 prefixes, pools, and reservations to Kea JSON and commits to GitHub."
+        description = "Renders dhcp_enabled IPv4 prefixes, pools, and reservations to Kea JSON and commits to GitHub."
         commit_default = True
 
     github_repo = StringVar(
@@ -115,23 +152,23 @@ class ExportKeaToGitHub(Script):
         default=False,
     )
     tag_filter = StringVar(
-        description="Filter active IPv4 prefixes by tag slug (defaults to env NETBOX_KEA_TAG)",
+        description="Optional extra prefix tag slug filter (defaults to env NETBOX_KEA_TAG)",
         required=False,
     )
     site_filter = StringVar(
-        description="Filter active IPv4 prefixes by site slug (defaults to env NETBOX_KEA_SITE)",
+        description="Optional extra prefix site slug filter (defaults to env NETBOX_KEA_SITE)",
         required=False,
     )
     default_dns = StringVar(
-        description="Comma-separated default DNS servers (defaults to env KEA_DEFAULT_DNS)",
+        description="Fallback comma-separated DNS servers if dhcp_dns_servers is blank (or env KEA_DEFAULT_DNS)",
         required=False,
     )
     default_domain = StringVar(
-        description="Default DNS search domain (defaults to env KEA_DEFAULT_DOMAIN)",
+        description="Fallback DNS search domain if dhcp_domain_name is blank (or env KEA_DEFAULT_DOMAIN)",
         required=False,
     )
     valid_lifetime = IntegerVar(
-        description="Default lease lifetime in seconds (defaults to env KEA_VALID_LIFETIME or 86400)",
+        description="Fallback lease lifetime in seconds if dhcp_lease_time is blank (or env KEA_VALID_LIFETIME / 86400)",
         required=False,
         min_value=60,
     )
@@ -156,6 +193,9 @@ class ExportKeaToGitHub(Script):
 
         parsed_prefixes: list[tuple[ipaddress.IPv4Network, Prefix]] = []
         for p in prefix_qs.distinct():
+            cf = p.custom_field_data or {}
+            if not cf.get("dhcp_enabled"):
+                continue
             net = ipaddress.IPv4Network(str(p.prefix), strict=False)
             parsed_prefixes.append((net, p))
 
@@ -199,6 +239,13 @@ class ExportKeaToGitHub(Script):
             hostname = get_ip_hostname(ip_obj)
             if hostname:
                 entry["hostname"] = hostname
+
+            ip_cf = ip_obj.custom_field_data or {}
+            res_options: list[dict[str, Any]] = []
+            apply_pxe_options(entry, ip_cf, res_options)
+            if res_options:
+                entry["option-data"] = res_options
+
             reservations_by_prefix[net_key].append(entry)
 
         # Sort deterministically by network address for clean Git diffs.
@@ -219,34 +266,39 @@ class ExportKeaToGitHub(Script):
             )
 
             option_data: list[dict[str, Any]] = []
-            gateway = cf.get("dhcp_gateway") or cf.get("gateway")
-            if not gateway and net.prefixlen <= 30:
-                gateway = str(next(net.hosts()))
-            if gateway:
-                option_data.append({"name": "routers", "data": str(gateway)})
+            if net.prefixlen <= 30:
+                option_data.append({"name": "routers", "data": str(next(net.hosts()))})
 
-            dns = cf.get("dhcp_dns") or default_dns
-            if isinstance(dns, str):
-                dns = [s.strip() for s in dns.split(",") if s.strip()]
+            dns_raw = cf.get("dhcp_dns_servers") or cf.get("dhcp_dns")
+            if isinstance(dns_raw, str):
+                dns = [s.strip() for s in dns_raw.split(",") if s.strip()]
+            elif isinstance(dns_raw, list):
+                dns = [str(s).strip() for s in dns_raw if str(s).strip()]
+            else:
+                dns = default_dns
             if dns:
                 option_data.append({"name": "domain-name-servers", "data": ", ".join(dns)})
 
-            domain = cf.get("dhcp_domain") or default_domain
+            domain = (cf.get("dhcp_domain_name") or cf.get("dhcp_domain") or default_domain or "").strip()
             if domain:
-                option_data.append({"name": "domain-name", "data": str(domain)})
+                option_data.append({"name": "domain-name", "data": domain})
 
+            lease_time = cf.get("dhcp_lease_time") or cf.get("dhcp_valid_lifetime") or default_lifetime
             subnet_cfg: dict[str, Any] = {
                 "id": int(p.pk),
                 "subnet": net_key,
-                "valid-lifetime": int(cf.get("dhcp_valid_lifetime") or default_lifetime),
+                "valid-lifetime": int(lease_time),
                 "pools": pools,
                 "reservations": sorted(
                     reservations_by_prefix[net_key],
                     key=lambda r: int(ipaddress.IPv4Address(r["ip-address"])),
                 ),
             }
+
+            apply_pxe_options(subnet_cfg, cf, option_data)
             if option_data:
                 subnet_cfg["option-data"] = option_data
+
             subnets.append(subnet_cfg)
 
         return subnets
