@@ -50,7 +50,7 @@
       },
       {
         "name": "boot-file-name",
-        "data": "testfile.txt"
+        "data": "ipxe-x64.efi"
       }
     ]
   }
