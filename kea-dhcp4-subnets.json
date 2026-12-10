@@ -40,19 +40,8 @@
     "reservations": [
       {
         "hw-address": "aa:bb:cc:dd:ee:ff",
-        "ip-address": "192.168.100.123",
-        "hostname": "testhost123",
-        "next-server": "2.2.2.2",
-        "option-data": [
-          {
-            "name": "tftp-server-name",
-            "data": "2.2.2.2"
-          },
-          {
-            "name": "boot-file-name",
-            "data": "host-specific.txt"
-          }
-        ]
+        "ip-address": "192.168.100.124",
+        "hostname": "testhost123"
       }
     ],
     "next-server": "9.9.9.9",
