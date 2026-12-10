@@ -29,7 +29,13 @@
     "subnet": "192.168.100.0/24",
     "valid-lifetime": 86400,
     "pools": [],
-    "reservations": [],
+    "reservations": [
+      {
+        "hw-address": "aa:bb:cc:dd:ee:ff",
+        "ip-address": "192.168.100.124",
+        "hostname": "testhost124"
+      }
+    ],
     "next-server": "9.9.9.9",
     "option-data": [
       {
