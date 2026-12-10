@@ -3,6 +3,13 @@
 Designed to be stored in a Git-backed NetBox Data Source and triggered by a
 NetBox Event Rule on IPAM (Prefix, IPRange, IPAddress) or Interface changes.
 
+Generates:
+  1. Main subnets file (default: kea-dhcp4-subnets.json) containing subnet
+     definitions, pools, options, and `<?include "<dir>/<subnet>.json"?>`
+     directives for each subnet's reservations.
+  2. One JSON reservation file per subnet (default: reservations/<net>_<len>.json)
+     containing that subnet's reservation array.
+
 Prefix custom fields used:
     dhcp_enabled      (Boolean)     Only prefixes with dhcp_enabled=True are exported
     gateway_ip        (Object: IP)  DHCP Option 3 (routers); falls back to first host IP
@@ -143,10 +150,14 @@ def apply_pxe_options(target: dict[str, Any], cf: dict[str, Any], option_data: l
         option_data.append({"name": "boot-file-name", "data": filename})
 
 
+def subnet_filename(net: ipaddress.IPv4Network) -> str:
+    return f"{net.network_address}_{net.prefixlen}.json"
+
+
 class ExportKeaToGitHub(Script):
     class Meta:
         name = "Export Kea DHCPv4 Config to GitHub"
-        description = "Renders dhcp_enabled IPv4 prefixes, active IP range pools, and reserved IP reservations to Kea JSON."
+        description = "Renders dhcp_enabled IPv4 subnets (with <?include?>) and per-subnet reservation files to GitHub."
         commit_default = True
 
     github_repo = StringVar(
@@ -166,7 +177,15 @@ class ExportKeaToGitHub(Script):
         required=False,
     )
     github_file_path = StringVar(
-        description="Repo file path (defaults to env GITHUB_FILE_PATH or kea-dhcp4-subnets.json)",
+        description="Subnets file path in repo (defaults to env GITHUB_FILE_PATH or kea-dhcp4-subnets.json)",
+        required=False,
+    )
+    github_reservations_dir = StringVar(
+        description="Reservations folder in repo (defaults to env GITHUB_RESERVATIONS_DIR or reservations)",
+        required=False,
+    )
+    kea_reservations_dir = StringVar(
+        description="Reservations directory path on Kea server for <?include?> (defaults to env KEA_RESERVATIONS_DIR or /etc/kea/reservations)",
         required=False,
     )
     github_insecure = BooleanVar(
@@ -195,18 +214,20 @@ class ExportKeaToGitHub(Script):
         min_value=60,
     )
     dry_run = BooleanVar(
-        description="Render JSON in script output without committing to GitHub",
+        description="Render files in script output without committing to GitHub",
         default=False,
     )
 
-    def build_subnets(
+    def build_configs(
         self,
         tag: str | None,
         site: str | None,
         default_dns: list[str],
         default_domain: str | None,
         default_lifetime: int,
-    ) -> list[dict[str, Any]]:
+        kea_reservations_dir: str,
+    ) -> tuple[str, dict[str, str]]:
+        """Return (subnets_file_text, {reservation_filename: reservation_json_text})."""
         prefix_qs = Prefix.objects.filter(prefix__family=4, status="active")
         if tag:
             prefix_qs = prefix_qs.filter(tags__slug=tag)
@@ -274,6 +295,10 @@ class ExportKeaToGitHub(Script):
         parsed_prefixes.sort(key=lambda item: (int(item[0].network_address), item[0].prefixlen))
 
         subnets: list[dict[str, Any]] = []
+        include_replacements: dict[str, str] = {}
+        reservation_files: dict[str, str] = {}
+        kea_res_dir = kea_reservations_dir.rstrip("/")
+
         for net, p in parsed_prefixes:
             net_key = str(net)
             cf = p.custom_field_data or {}
@@ -306,16 +331,23 @@ class ExportKeaToGitHub(Script):
             if domain:
                 option_data.append({"name": "domain-name", "data": domain})
 
+            res_fname = subnet_filename(net)
+            placeholder = f"__KEA_INCLUDE_{p.pk}__"
+            include_replacements[f'"{placeholder}"'] = f'<?include "{kea_res_dir}/{res_fname}"?>'
+
+            sorted_res = sorted(
+                reservations_by_prefix[net_key],
+                key=lambda r: int(ipaddress.IPv4Address(r["ip-address"])),
+            )
+            reservation_files[res_fname] = json.dumps(sorted_res, indent=2) + "\n"
+
             lease_time = cf.get("dhcp_lease_time") or cf.get("dhcp_valid_lifetime") or default_lifetime
             subnet_cfg: dict[str, Any] = {
                 "id": int(p.pk),
                 "subnet": net_key,
                 "valid-lifetime": int(lease_time),
                 "pools": pools,
-                "reservations": sorted(
-                    reservations_by_prefix[net_key],
-                    key=lambda r: int(ipaddress.IPv4Address(r["ip-address"])),
-                ),
+                "reservations": placeholder,
             }
 
             apply_pxe_options(subnet_cfg, cf, option_data)
@@ -324,24 +356,22 @@ class ExportKeaToGitHub(Script):
 
             subnets.append(subnet_cfg)
 
-        return subnets
+        subnets_text = json.dumps(subnets, indent=2) + "\n"
+        for quoted_token, include_directive in include_replacements.items():
+            subnets_text = subnets_text.replace(quoted_token, include_directive)
 
-    def push_to_github(
+        return subnets_text, reservation_files
+
+    def commit_file_if_changed(
         self,
-        content: str,
         repo: str,
         token: str,
         api_base: str,
         branch: str,
         file_path: str,
-        insecure: bool,
-    ) -> str:
-        ssl_ctx = None
-        if insecure:
-            ssl_ctx = ssl.create_default_context()
-            ssl_ctx.check_hostname = False
-            ssl_ctx.verify_mode = ssl.CERT_NONE
-
+        content: str,
+        ssl_ctx: ssl.SSLContext | None,
+    ) -> bool:
         encoded_path = urllib.parse.quote(file_path, safe="/")
         api_url = f"{api_base}/repos/{repo}/contents/{encoded_path}"
         headers = {
@@ -362,13 +392,13 @@ class ExportKeaToGitHub(Script):
                 if existing_meta.get("content"):
                     existing_content = base64.b64decode(existing_meta["content"]).decode("utf-8")
                     if existing_content == content:
-                        return "No changes detected; skipped GitHub commit."
+                        return False
         except urllib.error.HTTPError as exc:
             if exc.code != 404:
-                raise RuntimeError(f"GitHub GET failed ({exc.code}): {exc.read().decode()}") from exc
+                raise RuntimeError(f"GitHub GET failed for {file_path} ({exc.code}): {exc.read().decode()}") from exc
 
         body: dict[str, Any] = {
-            "message": "chore(kea): sync IPv4 subnets and reservations from NetBox",
+            "message": f"chore(kea): sync {file_path} from NetBox",
             "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
             "branch": branch,
         }
@@ -383,11 +413,10 @@ class ExportKeaToGitHub(Script):
         )
         try:
             with urllib.request.urlopen(put_req, timeout=20, context=ssl_ctx) as resp:
-                resp_data = json.loads(resp.read().decode("utf-8"))
-                commit_sha = (resp_data.get("commit") or {}).get("sha", "")[:7]
-                return f"Committed {file_path} to {repo}@{branch} ({commit_sha})."
+                resp.read()
+            return True
         except urllib.error.HTTPError as exc:
-            raise RuntimeError(f"GitHub PUT failed ({exc.code}): {exc.read().decode()}") from exc
+            raise RuntimeError(f"GitHub PUT failed for {file_path} ({exc.code}): {exc.read().decode()}") from exc
 
     def run(self, data: dict[str, Any], commit: bool) -> str:
         tag = (data.get("tag_filter") or os.environ.get("NETBOX_KEA_TAG") or "").strip() or None
@@ -402,19 +431,30 @@ class ExportKeaToGitHub(Script):
         default_lifetime = int(
             data.get("valid_lifetime") or os.environ.get("KEA_VALID_LIFETIME") or "86400"
         )
+        kea_res_dir = (
+            (data.get("kea_reservations_dir") or os.environ.get("KEA_RESERVATIONS_DIR") or "/etc/kea/reservations")
+            .strip()
+        )
 
-        subnets = self.build_subnets(
+        subnets_text, reservation_files = self.build_configs(
             tag=tag,
             site=site,
             default_dns=default_dns,
             default_domain=default_domain,
             default_lifetime=default_lifetime,
+            kea_reservations_dir=kea_res_dir,
         )
-        rendered = json.dumps(subnets, indent=2) + "\n"
+
+        preview = [f"=== subnets ===\n{subnets_text}"]
+        for fname, rtext in reservation_files.items():
+            preview.append(f"=== {fname} ===\n{rtext}")
+        combined_preview = "\n".join(preview)
 
         if data.get("dry_run") or not commit:
-            self.log_info(f"Dry run complete: {len(subnets)} subnets rendered.")
-            return rendered
+            self.log_info(
+                f"Dry run complete: {len(reservation_files)} subnets and reservation files rendered."
+            )
+            return combined_preview
 
         repo = (data.get("github_repo") or os.environ.get("GITHUB_REPO") or "").strip().strip("/")
         token = (data.get("github_token") or os.environ.get("GITHUB_TOKEN") or "").strip()
@@ -429,23 +469,38 @@ class ExportKeaToGitHub(Script):
             .rstrip("/")
         )
         branch = (data.get("github_branch") or os.environ.get("GITHUB_BRANCH") or "main").strip()
-        file_path = (
+        subnets_path = (
             (data.get("github_file_path") or os.environ.get("GITHUB_FILE_PATH") or "kea-dhcp4-subnets.json")
             .strip()
             .lstrip("/")
+        )
+        repo_res_dir = (
+            (data.get("github_reservations_dir") or os.environ.get("GITHUB_RESERVATIONS_DIR") or "reservations")
+            .strip()
+            .strip("/")
         )
         insecure = bool(data.get("github_insecure")) or (
             os.environ.get("GITHUB_INSECURE", "").lower() in ("1", "true", "yes")
         )
 
-        status_msg = self.push_to_github(
-            content=rendered,
-            repo=repo,
-            token=token,
-            api_base=api_base,
-            branch=branch,
-            file_path=file_path,
-            insecure=insecure,
-        )
-        self.log_success(f"{status_msg} ({len(subnets)} subnets)")
-        return rendered
+        ssl_ctx = None
+        if insecure:
+            ssl_ctx = ssl.create_default_context()
+            ssl_ctx.check_hostname = False
+            ssl_ctx.verify_mode = ssl.CERT_NONE
+
+        committed: list[str] = []
+        if self.commit_file_if_changed(repo, token, api_base, branch, subnets_path, subnets_text, ssl_ctx):
+            committed.append(subnets_path)
+
+        for fname, rtext in reservation_files.items():
+            rpath = f"{repo_res_dir}/{fname}" if repo_res_dir else fname
+            if self.commit_file_if_changed(repo, token, api_base, branch, rpath, rtext, ssl_ctx):
+                committed.append(rpath)
+
+        if committed:
+            self.log_success(f"Committed {len(committed)} file(s) to {repo}@{branch}: {', '.join(committed)}")
+        else:
+            self.log_info("No changes detected in subnets or reservation files; skipped GitHub commits.")
+
+        return combined_preview
