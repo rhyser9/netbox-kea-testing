@@ -12,6 +12,9 @@ Prefix custom fields used:
     dhcp_next_server  (Text)        DHCP Option 66 (tftp-server-name) + next-server if IPv4
     dhcp_filename     (Text)        DHCP Option 67 (boot-file-name)
 
+IP Range handling:
+    status="active"                 Exported as dynamic DHCP pools
+
 IP Address custom fields used (only IPs with status="reserved" become reservations):
     dhcp_mac_address  (Text)        Fallback MAC if IP is not bound to an interface
     dhcp_next_server  (Text)        Per-reservation Option 66 (tftp-server-name) + next-server if IPv4
@@ -143,7 +146,7 @@ def apply_pxe_options(target: dict[str, Any], cf: dict[str, Any], option_data: l
 class ExportKeaToGitHub(Script):
     class Meta:
         name = "Export Kea DHCPv4 Config to GitHub"
-        description = "Renders dhcp_enabled IPv4 prefixes, pools, and reserved IP reservations to Kea JSON and commits to GitHub."
+        description = "Renders dhcp_enabled IPv4 prefixes, active IP range pools, and reserved IP reservations to Kea JSON."
         commit_default = True
 
     github_repo = StringVar(
@@ -221,12 +224,12 @@ class ExportKeaToGitHub(Script):
         # Match reservations against most specific prefix first.
         parsed_prefixes.sort(key=lambda item: (-item[0].prefixlen, int(item[0].network_address)))
 
-        parsed_ranges: list[tuple[ipaddress.IPv4Address, ipaddress.IPv4Address]] = []
+        active_ranges: list[tuple[ipaddress.IPv4Address, ipaddress.IPv4Address]] = []
         for r in IPRange.objects.filter(start_address__family=4, status="active"):
             start_ip = ipaddress.IPv4Interface(str(r.start_address)).ip
             end_ip = ipaddress.IPv4Interface(str(r.end_address)).ip
             if start_ip <= end_ip:
-                parsed_ranges.append((start_ip, end_ip))
+                active_ranges.append((start_ip, end_ip))
 
         reservations_by_prefix: dict[str, list[dict[str, Any]]] = {
             str(net): [] for net, _ in parsed_prefixes
@@ -278,7 +281,7 @@ class ExportKeaToGitHub(Script):
             pools = sorted(
                 (
                     {"pool": f"{start_ip} - {end_ip}"}
-                    for start_ip, end_ip in parsed_ranges
+                    for start_ip, end_ip in active_ranges
                     if start_ip in net and end_ip in net
                 ),
                 key=lambda item: item["pool"],
