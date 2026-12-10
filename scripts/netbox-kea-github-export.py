@@ -4,17 +4,18 @@ Designed to be stored in a Git-backed NetBox Data Source and triggered by a
 NetBox Event Rule on IPAM (Prefix, IPRange, IPAddress) or Interface changes.
 
 Prefix custom fields used:
-    dhcp_enabled      (Boolean) Only prefixes with dhcp_enabled=True are exported
-    dhcp_dns_servers  (Text)    DHCP Option 6 (domain-name-servers)
-    dhcp_domain_name  (Text)    DHCP Option 15 (domain-name)
-    dhcp_lease_time   (Integer) Kea valid-lifetime in seconds
-    dhcp_next_server  (Text)    DHCP Option 66 (tftp-server-name) + next-server if IPv4
-    dhcp_filename     (Text)    DHCP Option 67 (boot-file-name)
+    dhcp_enabled      (Boolean)     Only prefixes with dhcp_enabled=True are exported
+    gateway_ip        (Object: IP)  DHCP Option 3 (routers); falls back to first host IP
+    dhcp_dns_servers  (Text)        DHCP Option 6 (domain-name-servers)
+    dhcp_domain_name  (Text)        DHCP Option 15 (domain-name)
+    dhcp_lease_time   (Integer)     Kea valid-lifetime in seconds
+    dhcp_next_server  (Text)        DHCP Option 66 (tftp-server-name) + next-server if IPv4
+    dhcp_filename     (Text)        DHCP Option 67 (boot-file-name)
 
 IP Address custom fields used:
-    dhcp_mac_address  (Text)    Fallback MAC if IP is not bound to an interface
-    dhcp_next_server  (Text)    Per-reservation Option 66 (tftp-server-name) + next-server if IPv4
-    dhcp_filename     (Text)    Per-reservation Option 67 (boot-file-name)
+    dhcp_mac_address  (Text)        Fallback MAC if IP is not bound to an interface
+    dhcp_next_server  (Text)        Per-reservation Option 66 (tftp-server-name) + next-server if IPv4
+    dhcp_filename     (Text)        Per-reservation Option 67 (boot-file-name)
 
 All script settings can be configured via `rqworker` environment variables
 (recommended for production tokens) or overridden in the NetBox UI / Event Rule
@@ -105,6 +106,24 @@ def get_ip_hostname(ip_obj: IPAddress) -> str | None:
         parent = getattr(iface, "device", None) or getattr(iface, "virtual_machine", None)
         if parent is not None and getattr(parent, "name", None):
             return parent.name.strip().replace(" ", "-")
+    return None
+
+
+def resolve_gateway_ip(p: Prefix, net: ipaddress.IPv4Network) -> str | None:
+    """Resolve Prefix `gateway_ip` Object (IPAddress) custom field, or default to first host."""
+    gw_val = (p.custom_field_data or {}).get("gateway_ip")
+    if gw_val is not None:
+        if isinstance(gw_val, IPAddress):
+            return str(ipaddress.IPv4Interface(str(gw_val.address)).ip)
+        if isinstance(gw_val, int) or (isinstance(gw_val, str) and gw_val.strip().isdigit()):
+            ip_obj = IPAddress.objects.filter(pk=int(gw_val)).first()
+            if ip_obj is not None:
+                return str(ipaddress.IPv4Interface(str(ip_obj.address)).ip)
+        elif isinstance(gw_val, str) and gw_val.strip():
+            return str(ipaddress.IPv4Interface(gw_val.strip()).ip)
+
+    if net.prefixlen <= 30:
+        return str(next(net.hosts()))
     return None
 
 
@@ -266,8 +285,9 @@ class ExportKeaToGitHub(Script):
             )
 
             option_data: list[dict[str, Any]] = []
-            if net.prefixlen <= 30:
-                option_data.append({"name": "routers", "data": str(next(net.hosts()))})
+            gateway = resolve_gateway_ip(p, net)
+            if gateway:
+                option_data.append({"name": "routers", "data": gateway})
 
             dns_raw = cf.get("dhcp_dns_servers") or cf.get("dhcp_dns")
             if isinstance(dns_raw, str):
