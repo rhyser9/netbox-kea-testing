@@ -21,14 +21,6 @@
       {
         "name": "domain-name",
         "data": "frib.msu.edu"
-      },
-      {
-        "name": "tftp-server-name",
-        "data": "ipxe-x64.efi"
-      },
-      {
-        "name": "boot-file-name",
-        "data": "1.2.3.4"
       }
     ]
   },
