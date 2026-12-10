@@ -3,20 +3,21 @@
 Designed to be stored in a Git-backed NetBox Data Source and triggered by a
 NetBox Event Rule on IPAM (Prefix, IPRange, IPAddress) or Interface changes.
 
-Required environment variables on the NetBox worker (rqworker):
+All settings can be configured via `rqworker` environment variables (recommended
+for production tokens) or overridden in the NetBox UI / Event Rule Action Data.
+
+Environment variables (all have matching UI fields):
     GITHUB_REPO         "owner/repo" (e.g. "acme-net/kea-dhcp-configs")
     GITHUB_TOKEN        GitHub PAT (Contents: Read and write)
-
-Optional environment variables:
     GITHUB_API_URL      Default: https://api.github.com (set for GitHub Enterprise)
     GITHUB_BRANCH       Target branch (default: main)
     GITHUB_FILE_PATH    Repo path (default: kea-dhcp4-subnets.json)
+    GITHUB_INSECURE     Set to "true" to skip TLS verification (self-signed GHE certs)
     NETBOX_KEA_TAG      Filter active IPv4 prefixes by tag slug
     NETBOX_KEA_SITE     Filter active IPv4 prefixes by site slug
     KEA_DEFAULT_DNS     Comma-separated default DNS servers
     KEA_DEFAULT_DOMAIN  Default DNS search domain
     KEA_VALID_LIFETIME  Default lease lifetime in seconds (default: 86400)
-    GITHUB_INSECURE     Set to "true" to skip TLS verification (self-signed GHE certs)
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from extras.scripts import BooleanVar, Script, StringVar
+from extras.scripts import BooleanVar, IntegerVar, Script, StringVar
 from ipam.models import IPAddress, IPRange, Prefix
 
 
@@ -89,20 +90,64 @@ class ExportKeaToGitHub(Script):
         description = "Renders active IPv4 prefixes, pools, and reservations to Kea JSON and commits to GitHub."
         commit_default = True
 
+    github_repo = StringVar(
+        description="GitHub repo 'owner/repo' (defaults to env GITHUB_REPO)",
+        required=False,
+    )
+    github_token = StringVar(
+        description="GitHub PAT (defaults to env GITHUB_TOKEN; stored in plaintext if set in UI)",
+        required=False,
+    )
+    github_api_url = StringVar(
+        description="GitHub API base URL (defaults to env GITHUB_API_URL or https://api.github.com)",
+        required=False,
+    )
+    github_branch = StringVar(
+        description="Target branch (defaults to env GITHUB_BRANCH or main)",
+        required=False,
+    )
+    github_file_path = StringVar(
+        description="Repo file path (defaults to env GITHUB_FILE_PATH or kea-dhcp4-subnets.json)",
+        required=False,
+    )
+    github_insecure = BooleanVar(
+        description="Skip TLS verification for self-signed GitHub Enterprise certs (or env GITHUB_INSECURE)",
+        default=False,
+    )
     tag_filter = StringVar(
-        description="Optional prefix tag slug override (defaults to env NETBOX_KEA_TAG)",
+        description="Filter active IPv4 prefixes by tag slug (defaults to env NETBOX_KEA_TAG)",
         required=False,
     )
     site_filter = StringVar(
-        description="Optional prefix site slug override (defaults to env NETBOX_KEA_SITE)",
+        description="Filter active IPv4 prefixes by site slug (defaults to env NETBOX_KEA_SITE)",
         required=False,
+    )
+    default_dns = StringVar(
+        description="Comma-separated default DNS servers (defaults to env KEA_DEFAULT_DNS)",
+        required=False,
+    )
+    default_domain = StringVar(
+        description="Default DNS search domain (defaults to env KEA_DEFAULT_DOMAIN)",
+        required=False,
+    )
+    valid_lifetime = IntegerVar(
+        description="Default lease lifetime in seconds (defaults to env KEA_VALID_LIFETIME or 86400)",
+        required=False,
+        min_value=60,
     )
     dry_run = BooleanVar(
         description="Render JSON in script output without committing to GitHub",
         default=False,
     )
 
-    def build_subnets(self, tag: str | None, site: str | None) -> list[dict[str, Any]]:
+    def build_subnets(
+        self,
+        tag: str | None,
+        site: str | None,
+        default_dns: list[str],
+        default_domain: str | None,
+        default_lifetime: int,
+    ) -> list[dict[str, Any]]:
         prefix_qs = Prefix.objects.filter(prefix__family=4, status="active")
         if tag:
             prefix_qs = prefix_qs.filter(tags__slug=tag)
@@ -159,12 +204,6 @@ class ExportKeaToGitHub(Script):
         # Sort deterministically by network address for clean Git diffs.
         parsed_prefixes.sort(key=lambda item: (int(item[0].network_address), item[0].prefixlen))
 
-        default_dns = [
-            d.strip() for d in os.environ.get("KEA_DEFAULT_DNS", "").split(",") if d.strip()
-        ]
-        default_domain = os.environ.get("KEA_DEFAULT_DOMAIN")
-        default_lifetime = int(os.environ.get("KEA_VALID_LIFETIME", "86400"))
-
         subnets: list[dict[str, Any]] = []
         for net, p in parsed_prefixes:
             net_key = str(net)
@@ -212,15 +251,18 @@ class ExportKeaToGitHub(Script):
 
         return subnets
 
-    def push_to_github(self, content: str) -> str:
-        api_base = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
-        repo = os.environ["GITHUB_REPO"].strip("/")
-        token = os.environ["GITHUB_TOKEN"]
-        branch = os.environ.get("GITHUB_BRANCH", "main")
-        file_path = os.environ.get("GITHUB_FILE_PATH", "kea-dhcp4-subnets.json").lstrip("/")
-
+    def push_to_github(
+        self,
+        content: str,
+        repo: str,
+        token: str,
+        api_base: str,
+        branch: str,
+        file_path: str,
+        insecure: bool,
+    ) -> str:
         ssl_ctx = None
-        if os.environ.get("GITHUB_INSECURE", "").lower() in ("1", "true", "yes"):
+        if insecure:
             ssl_ctx = ssl.create_default_context()
             ssl_ctx.check_hostname = False
             ssl_ctx.verify_mode = ssl.CERT_NONE
@@ -276,13 +318,59 @@ class ExportKeaToGitHub(Script):
         tag = (data.get("tag_filter") or os.environ.get("NETBOX_KEA_TAG") or "").strip() or None
         site = (data.get("site_filter") or os.environ.get("NETBOX_KEA_SITE") or "").strip() or None
 
-        subnets = self.build_subnets(tag=tag, site=site)
+        dns_raw = (data.get("default_dns") or os.environ.get("KEA_DEFAULT_DNS") or "").strip()
+        default_dns = [d.strip() for d in dns_raw.split(",") if d.strip()]
+        default_domain = (
+            (data.get("default_domain") or os.environ.get("KEA_DEFAULT_DOMAIN") or "").strip()
+            or None
+        )
+        default_lifetime = int(
+            data.get("valid_lifetime") or os.environ.get("KEA_VALID_LIFETIME") or "86400"
+        )
+
+        subnets = self.build_subnets(
+            tag=tag,
+            site=site,
+            default_dns=default_dns,
+            default_domain=default_domain,
+            default_lifetime=default_lifetime,
+        )
         rendered = json.dumps(subnets, indent=2) + "\n"
 
         if data.get("dry_run") or not commit:
             self.log_info(f"Dry run complete: {len(subnets)} subnets rendered.")
             return rendered
 
-        status_msg = self.push_to_github(rendered)
+        repo = (data.get("github_repo") or os.environ.get("GITHUB_REPO") or "").strip().strip("/")
+        token = (data.get("github_token") or os.environ.get("GITHUB_TOKEN") or "").strip()
+        if not repo or not token:
+            raise RuntimeError(
+                "GITHUB_REPO and GITHUB_TOKEN must be provided in script inputs or rqworker environment."
+            )
+
+        api_base = (
+            (data.get("github_api_url") or os.environ.get("GITHUB_API_URL") or "https://api.github.com")
+            .strip()
+            .rstrip("/")
+        )
+        branch = (data.get("github_branch") or os.environ.get("GITHUB_BRANCH") or "main").strip()
+        file_path = (
+            (data.get("github_file_path") or os.environ.get("GITHUB_FILE_PATH") or "kea-dhcp4-subnets.json")
+            .strip()
+            .lstrip("/")
+        )
+        insecure = bool(data.get("github_insecure")) or (
+            os.environ.get("GITHUB_INSECURE", "").lower() in ("1", "true", "yes")
+        )
+
+        status_msg = self.push_to_github(
+            content=rendered,
+            repo=repo,
+            token=token,
+            api_base=api_base,
+            branch=branch,
+            file_path=file_path,
+            insecure=insecure,
+        )
         self.log_success(f"{status_msg} ({len(subnets)} subnets)")
         return rendered
