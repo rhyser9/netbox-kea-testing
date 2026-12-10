@@ -59,7 +59,7 @@
     "option-data": [
       {
         "name": "routers",
-        "data": "192.168.100.1"
+        "data": "192.168.100.254"
       },
       {
         "name": "domain-name-servers",
