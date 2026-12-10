@@ -13,6 +13,22 @@
       {
         "name": "routers",
         "data": "192.168.3.1"
+      },
+      {
+        "name": "domain-name-servers",
+        "data": "1.1.1.1"
+      },
+      {
+        "name": "domain-name",
+        "data": "frib.msu.edu"
+      },
+      {
+        "name": "tftp-server-name",
+        "data": "ipxe-x64.efi"
+      },
+      {
+        "name": "boot-file-name",
+        "data": "1.2.3.4"
       }
     ]
   },
@@ -21,11 +37,45 @@
     "subnet": "192.168.100.0/24",
     "valid-lifetime": 86400,
     "pools": [],
-    "reservations": [],
+    "reservations": [
+      {
+        "hw-address": "aa:bb:cc:dd:ee:ff",
+        "ip-address": "192.168.100.123",
+        "hostname": "testhost123",
+        "next-server": "2.2.2.2",
+        "option-data": [
+          {
+            "name": "tftp-server-name",
+            "data": "2.2.2.2"
+          },
+          {
+            "name": "boot-file-name",
+            "data": "host-specific.txt"
+          }
+        ]
+      }
+    ],
+    "next-server": "9.9.9.9",
     "option-data": [
       {
         "name": "routers",
         "data": "192.168.100.1"
+      },
+      {
+        "name": "domain-name-servers",
+        "data": "1.1.1.1, 1.1.1.2"
+      },
+      {
+        "name": "domain-name",
+        "data": "frib.msu.edu"
+      },
+      {
+        "name": "tftp-server-name",
+        "data": "9.9.9.9"
+      },
+      {
+        "name": "boot-file-name",
+        "data": "testfile.txt"
       }
     ]
   }
