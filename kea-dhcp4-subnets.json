@@ -41,7 +41,13 @@
       {
         "hw-address": "aa:bb:cc:dd:ee:33",
         "ip-address": "192.168.100.125",
-        "hostname": "testhost125"
+        "hostname": "testhost125",
+        "option-data": [
+          {
+            "name": "boot-file-name",
+            "data": "override.txt"
+          }
+        ]
       }
     ],
     "next-server": "9.9.9.9",
