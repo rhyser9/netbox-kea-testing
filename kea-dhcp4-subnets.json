@@ -2,7 +2,7 @@
   {
     "id": 1,
     "subnet": "192.168.3.0/24",
-    "valid-lifetime": 300,
+    "valid-lifetime": 360,
     "pools": [
       {
         "pool": "192.168.3.100 - 192.168.3.200"
@@ -19,11 +19,11 @@
       },
       {
         "name": "domain-name-servers",
-        "data": "1.1.1.1"
+        "data": "192.168.3.1"
       },
       {
         "name": "domain-name",
-        "data": "frib.rbarrie.us"
+        "data": "lab.rbarrie.us"
       }
     ]
   },
