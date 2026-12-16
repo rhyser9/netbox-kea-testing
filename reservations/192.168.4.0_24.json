@@ -18,5 +18,10 @@
     "hw-address": "bc:24:11:3f:b0:ab",
     "ip-address": "192.168.4.50",
     "hostname": "netbox-dev"
+  },
+  {
+    "hw-address": "00:de:ad:be:ef:00",
+    "ip-address": "192.168.4.51",
+    "hostname": "testhost"
   }
 ]
