@@ -28,27 +28,6 @@
     ]
   },
   {
-    "id": 3,
-    "subnet": "192.168.4.0/24",
-    "valid-lifetime": 360,
-    "pools": [],
-    "reservations": <?include "/etc/kea/reservations/192.168.4.0_24.json"?>,
-    "option-data": [
-      {
-        "name": "routers",
-        "data": "192.168.4.1"
-      },
-      {
-        "name": "domain-name-servers",
-        "data": "192.168.4.1"
-      },
-      {
-        "name": "domain-name",
-        "data": "frib.rbarrie.us"
-      }
-    ]
-  },
-  {
     "id": 2,
     "subnet": "192.168.100.0/24",
     "valid-lifetime": 360,
