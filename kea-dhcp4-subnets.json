@@ -31,7 +31,11 @@
     "id": 3,
     "subnet": "192.168.4.0/24",
     "valid-lifetime": 360,
-    "pools": [],
+    "pools": [
+      {
+        "pool": "192.168.4.100 - 192.168.4.199"
+      }
+    ],
     "reservations": <?include "/etc/kea/reservations/192.168.4.0_24.json"?>,
     "option-data": [
       {
