@@ -81,5 +81,22 @@
         "data": "ipxe-x64.efi"
       }
     ]
+  },
+  {
+    "id": 4,
+    "subnet": "192.168.200.0/24",
+    "valid-lifetime": 86400,
+    "pools": [],
+    "reservations": <?include "/etc/kea/reservations/192.168.200.0_24.json"?>,
+    "option-data": [
+      {
+        "name": "routers",
+        "data": "192.168.200.1"
+      },
+      {
+        "name": "domain-name",
+        "data": "frib.msu.edu"
+      }
+    ]
   }
 ]
